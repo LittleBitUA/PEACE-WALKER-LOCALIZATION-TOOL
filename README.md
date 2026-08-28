@@ -8,18 +8,30 @@ Made in Ukraine 🇺🇦 by **Dmytro Bidlov** — [Little Bit Team](https://t.me
 
 ---
 
+## Running it
+
+Download the release, run `PeaceWalkerLocalizationTool.exe`. Nothing to
+install, no Python needed. The game is found automatically in your Steam
+libraries; if it sits somewhere unusual, point the **Game folder** field at
+`…/MGS_PW/mgspw`.
+
+From source:
+
+```
+pip install numpy pillow lz4
+python src/pw_studio.py
+```
+
+Python 3.10+. Build the executable with `python build.py`.
+
+---
+
 ## What it does
-
-| | |
-|---|---|
-| **Text** | Unpacks every `.olang` language table into one editable `.txt`, and packs a translated `.txt` back into re-encrypted `.olang` files. |
-| **Textures** | Unpacks the `.txp` texture packages, the `FONT/*.xpr` glyph sheets, and the `STAGEDAT.PDT` container. |
-
-The interface is available in **English and Ukrainian**.
 
 ### Text
 
-Press **Unpack text** and you get a single file in the output folder:
+**Unpack text** reads every `.olang` language table, decrypts it, and writes one
+editable file:
 
 ```
 ### 1  — OLANG/MLG/0005ee2f/0001/en · AI Weapon Voices
@@ -27,60 +39,99 @@ AI Weapon Voices
 ```
 
 Translate the line **below** each `###` header and leave the header alone — it
-carries the write-back address. Blocks you do not touch are skipped, so a
-partial translation is perfectly fine.
+carries the write-back address (`OLANG/<folder>/<file>/<pool index>/<languages>`).
 
-Then press **Pack** and pick your file. Only the entries you actually changed
-are written, into `output/packed/`. **Nothing is copied into the game** —
-installing is a deliberate, separate step you take yourself.
+**Pack** applies it back and re-encrypts. Blocks you did not touch are skipped,
+so a partial translation is fine, and untouched entries stay byte-identical.
+**Nothing is written into the game folder** — installing is a separate step you
+take yourself.
 
-*Only entries whose language list contains `en` need translating; the rest are
-the French, German, Italian, Japanese and Spanish columns. `EXLANG` is a
-Spanish-only overlay and contains no English at all.*
+The game ships six languages: English, French, German, Italian, Japanese,
+Spanish. The **English entries only** checkbox is on by default; the filter is
+exact, not guesswork, because every string reference stores its language
+explicitly (see [docs/FORMATS.md §5](docs/FORMATS.md)).
 
 ### Textures
 
-Textures come out as `.dds`, plus a readable `.png` for every sheet that looks
-like a font, and a `contents.tsv` index in each folder.
+Unpacks the `.txp` texture packages, the `FONT/*.xpr` glyph sheets and the
+`STAGEDAT.PDT` container.
+
+Textures are written as **`.dds`, byte-for-byte as they sit in the game** —
+verified identical on all 84 textures of `008299c5.txp`. Alongside each sheet
+that looks like a font you also get a `__INK.png`: that is **not** game data,
+it is a preview this tool renders so you can actually see the glyphs, because
+the originals are white on transparent and look like a blank page in any
+viewer. Each folder gets a `contents.tsv` index.
 
 ---
 
-## Running it
-
-Download the release and run `PeaceWalkerLocalizationTool.exe`. Nothing to
-install.
-
-The game is found automatically in your Steam libraries; if it is somewhere
-unusual, just point the **Game folder** field at `…/MGS_PW/mgspw`.
-
-### From source
+## Project layout
 
 ```
-pip install numpy pillow lz4
-python pw_studio.py
+build.py              builds the one-file executable with PyInstaller
+docs/FORMATS.md       the full write-up of every format, in English and Ukrainian
+src/
+    pw_studio.py      the GUI — the only entry point
+    pwpaths.py        finds the game in your Steam libraries; picks the output folder
+    pwcrypt.py        the Master Collection cipher, both directions
+    olang.py          the .olang text tables: read, write, export, apply a translation
+    pdt.py            the .PDT container: header, tables, per-entity decryption
+    pdt_unpack.py     unpacks a whole .PDT (STAGEDAT and the rest)
+    qar.py            the QAR sub-archives found inside .PDT entries
+    txp_unpack.py     the .txp texture packages
+    pwfont.py         the FONT/*.xpr glyph sheets: atlas, character map, glyph records
+    pwfont_unpack.py  dumps a font to atlas, glyph PNGs, charmap and coverage
+    pwtex.py          DDS mip arithmetic, BC1/BC3 decoding, glyph-grid detection
 ```
 
-Python 3.10+.
+Every module also runs standalone from the command line — `python src/olang.py
+export`, `python src/qar.py list <file>`, and so on.
+
+---
+
+## How the formats work
+
+The full technical write-up, with function addresses and structure layouts, is
+in **[docs/FORMATS.md](docs/FORMATS.md)**. The short version:
+
+**The cipher.** Every asset is wrapped in one symmetric stream cipher keyed by
+the *file name* — MT19937 seeded the 1998 way, twisted immediately, first five
+words skipped, each dword XORed with the keystream and `0xB9D3018F`. Two things
+bite here: a naively vectorised MT twist silently corrupts 169 of every 624
+words in one contiguous run, and the keystream **restarts on every read**, which
+is what hides the `.PDT` payloads.
+
+**Names.** Almost nothing is stored by name; a 24-bit rotate-and-add hash is
+used instead. It resolves every archive on disk — `STAGEDAT.PDT` → `009645fa.PDT`,
+`BGM.PDT` → `0001112d.PDT`, and so on, eight for eight.
+
+**`.PDT`.** Three layers. Magic `0x007A7E9C` proves a good decrypt. The second
+layer is one of two ciphers chosen by `HashKey2` — a plain byte XOR, or an LCG
+— and the third is per-entity zlib. `STAGEDAT.PDT` unpacks 557 of 557 entries,
+each inflating to exactly its declared size.
+
+**`.olang`.** A six-language string pool addressed by those 24-bit hashes.
+Round trip is byte-exact on all 17 shipped files.
+
+**Fonts.** The game has **three** separate font systems: `FONT/*.xpr` for
+subtitles (Xbox 360 XPR2 bundles with a Unicode-indexed character map),
+`db_font`/`fontprint` inside `STAGEDAT.PDT`, and DDS atlases in the `.txp`
+packages.
 
 ---
 
 ## Status
 
-Working:
-
-- the Master Collection encryption layer, both directions, byte-exact
-- `.olang` text: full read/write, verified byte-identical round trip on all 17 files
-- `.txp` texture packages
-- `FONT/*.xpr` glyph sheets (Xbox 360 XPR2 bundles)
-- `.PDT` containers, including `STAGEDAT.PDT` (557/557 entries)
+Working: the cipher both ways; `.olang` read/write with a byte-exact round
+trip; `.txp`, `.xpr` and `.PDT` unpacking.
 
 Not done yet:
 
-- **no Cyrillic in the fonts.** Neither font system ships a single Cyrillic
-  glyph, so Ukrainian and other Cyrillic-script text will render as empty
-  boxes until glyphs are added. There is room in the atlases and free slots in
-  the character map, so this is data work, not an engine patch.
-- font rebuilding is not in the GUI yet
+- **no Cyrillic in the fonts.** Not one glyph, in any of the three systems, so
+  Ukrainian and other Cyrillic-script text renders as empty boxes until glyphs
+  are added. There is free atlas space and 64 917 empty character-map slots, so
+  this is data work rather than an engine patch — it is simply not written yet.
+- no font editor in the GUI
 - the glyph rectangle table for the in-container UI fonts is not fully mapped
 
 ---
@@ -88,12 +139,10 @@ Not done yet:
 ## Credits and licence
 
 Made in Ukraine by **Dmytro Bidlov** ([Little Bit Team](https://t.me/LittleBitUA)).
+MIT licence — see [LICENSE](LICENSE).
 
-Released under the MIT licence — see [LICENSE](LICENSE).
-
-This project ships **no game data**. It is an independent tool; Metal Gear
-Solid and Peace Walker are trademarks of Konami. Not affiliated with or
-endorsed by Konami.
+This project ships **no game data**. Metal Gear Solid and Peace Walker are
+trademarks of Konami; this tool is independent and not endorsed by Konami.
 
 ---
 ---
@@ -108,18 +157,30 @@ endorsed by Konami.
 
 ---
 
+## Як запустити
+
+Завантаж реліз і запусти `PeaceWalkerLocalizationTool.exe`. Встановлювати
+нічого не треба, Python не потрібен. Гра знаходиться автоматично у твоїх
+бібліотеках Steam; якщо вона лежить десь незвично, вкажи в полі **Тека гри**
+шлях до `…/MGS_PW/mgspw`.
+
+З вихідного коду:
+
+```
+pip install numpy pillow lz4
+python src/pw_studio.py
+```
+
+Потрібен Python 3.10 або новіший. Зібрати exe: `python build.py`.
+
+---
+
 ## Що вміє
-
-| | |
-|---|---|
-| **Текст** | Розпаковує всі мовні таблиці `.olang` в один текстовий файл для редагування і запаковує перекладений файл назад у зашифровані `.olang`. |
-| **Текстури** | Розпаковує пакети текстур `.txp`, шрифтові аркуші `FONT/*.xpr` і контейнер `STAGEDAT.PDT`. |
-
-Інтерфейс — **англійською та українською**.
 
 ### Текст
 
-Натисни **Розпакувати текст** — і в теці результату з'явиться один файл:
+**Розпакувати текст** читає всі мовні таблиці `.olang`, розшифровує їх і
+складає один файл для редагування:
 
 ```
 ### 1  — OLANG/MLG/0005ee2f/0001/en · AI Weapon Voices
@@ -127,61 +188,99 @@ AI Weapon Voices
 ```
 
 Перекладай рядок **під** кожним заголовком `###`, а сам заголовок не чіпай — у
-ньому адреса для зворотного запису. Блоки, яких ти не торкався, пропускаються,
-тож частковий переклад цілком нормальний.
+ньому адреса для зворотного запису (`OLANG/<тека>/<файл>/<індекс у пулі>/<мови>`).
 
-Далі натисни **Запакувати** і вкажи свій файл. Записуються лише ті рядки, які ти
-справді змінив, у теку `output/packed/`. **У гру нічого не копіюється** —
-встановлення це окремий свідомий крок, який ти робиш сам.
+**Запакувати** застосовує переклад назад і зашифровує. Блоки, яких ти не
+торкався, пропускаються, тож частковий переклад цілком нормальний, а незаймані
+рядки лишаються байт у байт. **У теку гри нічого не записується** —
+встановлення це окремий крок, який ти робиш сам.
 
-*Перекладати треба лише записи, у яких серед мов є `en`; решта — це колонки
-французької, німецької, італійської, японської та іспанської. `EXLANG` — це
-іспанський оверлей, англійської там немає взагалі.*
+У грі шість мов: англійська, французька, німецька, італійська, японська,
+іспанська. Галочка **«Лише англійські записи»** увімкнена за замовчуванням, і
+фільтр цей точний, а не на око: кожне посилання на рядок зберігає свою мову
+явно (див. [docs/FORMATS.md §5](docs/FORMATS.md)).
 
 ### Текстури
 
-Текстури зберігаються як `.dds`, а для кожного аркуша, схожого на шрифт, ще й
-читабельний `.png`. Опис вмісту — у `contents.tsv` у кожній теці.
+Розпаковує пакети `.txp`, шрифтові аркуші `FONT/*.xpr` і контейнер
+`STAGEDAT.PDT`.
+
+Текстури зберігаються як **`.dds`, байт у байт такими, як вони лежать у грі** —
+перевірено на всіх 84 текстурах `008299c5.txp`. Поруч із кожним аркушем, схожим
+на шрифт, з'являється ще `__INK.png`: це **не** ігровий файл, а прев'ю, яке
+малює сама програма, щоб гліфи було видно — бо оригінали білі на прозорому і в
+будь-якому переглядачі виглядають як порожня сторінка. У кожній теці є опис
+вмісту `contents.tsv`.
 
 ---
 
-## Як запустити
-
-Завантаж реліз і запусти `PeaceWalkerLocalizationTool.exe`. Встановлювати
-нічого не треба.
-
-Гра знаходиться автоматично у твоїх бібліотеках Steam; якщо вона лежить
-десь незвично, просто вкажи в полі **Тека гри** шлях до `…/MGS_PW/mgspw`.
-
-### З вихідного коду
+## Структура проєкту
 
 ```
-pip install numpy pillow lz4
-python pw_studio.py
+build.py              збирає однофайловий exe через PyInstaller
+docs/FORMATS.md       повний розбір усіх форматів, англійською та українською
+src/
+    pw_studio.py      графічний інтерфейс — єдина точка входу
+    pwpaths.py        шукає гру в бібліотеках Steam; обирає теку результату
+    pwcrypt.py        шифр Master Collection в обидва боки
+    olang.py          текстові таблиці .olang: читання, запис, експорт, застосування перекладу
+    pdt.py            контейнер .PDT: заголовок, таблиці, розшифрування записів
+    pdt_unpack.py     розпаковує весь .PDT (STAGEDAT та інші)
+    qar.py            підархіви QAR усередині записів .PDT
+    txp_unpack.py     пакети текстур .txp
+    pwfont.py         шрифтові аркуші FONT/*.xpr: атлас, таблиця символів, записи гліфів
+    pwfont_unpack.py  вивантажує шрифт в атлас, PNG гліфів, таблицю символів і покриття
+    pwtex.py          арифметика мипів DDS, декодування BC1/BC3, пошук сітки гліфів
 ```
 
-Потрібен Python 3.10 або новіший.
+Кожен модуль працює і окремо з командного рядка — `python src/olang.py export`,
+`python src/qar.py list <файл>` тощо.
+
+---
+
+## Як влаштовані формати
+
+Повний технічний розбір, з адресами функцій і розкладками структур, — у
+**[docs/FORMATS.md](docs/FORMATS.md)**. Коротко:
+
+**Шифр.** Кожен ассет загорнутий в один симетричний потоковий шифр, ключем
+якого є *ім'я файлу*: MT19937 із засівом за схемою 1998 року, одразу скручений,
+перші п'ять слів пропущено, кожне слово XOR-иться з потоком і `0xB9D3018F`. Тут
+дві пастки: наївно векторизований скрут MT тихо псує 169 слів із кожних 624
+суцільним блоком, а сам потік **перезапускається на кожному читанні** — саме це
+й ховає вміст `.PDT`.
+
+**Імена.** Майже ніщо не зберігається під іменем — замість цього 24-бітний хеш
+із зсувом і додаванням. Він розкриває всі архіви на диску: `STAGEDAT.PDT` →
+`009645fa.PDT`, `BGM.PDT` → `0001112d.PDT` і так далі, вісім із восьми.
+
+**`.PDT`.** Три шари. Магія `0x007A7E9C` підтверджує вдале розшифрування.
+Другий шар — один із двох шифрів, який обирається за `HashKey2`: простий
+побайтовий XOR або LCG. Третій — zlib на кожен запис. `STAGEDAT.PDT`
+розпаковується повністю: 557 із 557 записів, кожен рівно в оголошений розмір.
+
+**`.olang`.** Пул рядків на шість мов, адресований тими самими 24-бітними
+хешами. Перезбирання побайтово точне на всіх 17 файлах.
+
+**Шрифти.** У грі **три** окремі шрифтові системи: `FONT/*.xpr` для субтитрів
+(пакунки Xbox 360 XPR2 з таблицею символів за Unicode), `db_font`/`fontprint`
+усередині `STAGEDAT.PDT` і DDS-атласи в пакетах `.txp`.
 
 ---
 
 ## Стан робіт
 
-Працює:
-
-- шифрування Master Collection в обидва боки, побайтово точно
-- текст `.olang`: повне читання й запис, перезбирання перевірено на всіх 17 файлах
-- пакети текстур `.txp`
-- шрифтові аркуші `FONT/*.xpr` (пакунки Xbox 360 XPR2)
-- контейнери `.PDT`, зокрема `STAGEDAT.PDT` (557 із 557 записів)
+Працює: шифр в обидва боки; читання й запис `.olang` із побайтово точним
+перезбиранням; розпакування `.txp`, `.xpr` і `.PDT`.
 
 Ще не зроблено:
 
-- **у шрифтах немає кирилиці.** У жодній зі шрифтових систем гри немає жодної
-  кириличної літери, тож український та будь-який інший кириличний текст
-  показуватиметься порожніми квадратиками, доки гліфи не додано. Місце в
-  атласах і вільні комірки в таблиці символів є, тож це робота з даними, а не
-  патч рушія.
-- перезбирання шрифтів ще не додане в інтерфейс
+- **у шрифтах немає кирилиці.** Жодної літери, в жодній із трьох систем, тож
+  український та будь-який інший кириличний текст показуватиметься порожніми
+  квадратиками, доки гліфи не додано. Вільне місце в атласах і 64 917 порожніх
+  комірок у таблиці символів є, тож це робота з даними, а не патч рушія — її
+  просто ще не написано.
+- редактора шрифтів в інтерфейсі немає
 - таблиця прямокутників гліфів для UI-шрифтів усередині контейнерів розібрана не повністю
 
 ---
@@ -189,9 +288,7 @@ python pw_studio.py
 ## Автор і ліцензія
 
 Зроблено в Україні **Дмитром Бидловим** ([Little Bit Team](https://t.me/LittleBitUA)).
-
 Ліцензія MIT — див. [LICENSE](LICENSE).
 
-Проєкт **не містить жодних ігрових даних**. Це незалежний інструмент; Metal
-Gear Solid і Peace Walker — торговельні марки Konami. Проєкт не пов'язаний з
-Konami і не схвалений нею.
+Проєкт **не містить жодних ігрових даних**. Metal Gear Solid і Peace Walker —
+торговельні марки Konami. Проєкт незалежний і не схвалений Konami.

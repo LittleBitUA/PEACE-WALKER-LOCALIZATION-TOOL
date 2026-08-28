@@ -6,6 +6,7 @@ r"""Build PeaceWalkerLocalizationTool.exe with PyInstaller.
     python build.py
 
 Produces `dist\PeaceWalkerLocalizationTool.exe` - one file, no console window.
+Sources live in `src/`; this script only needs to be told where they are.
 """
 import os
 import shutil
@@ -13,6 +14,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, 'src')
 NAME = 'PeaceWalkerLocalizationTool'
 
 # every module the GUI reaches only through a deferred `import` inside a job
@@ -27,7 +29,7 @@ def main():
     cmd = [sys.executable, '-m', 'PyInstaller',
            '--noconfirm', '--clean', '--onefile', '--windowed',
            '--name', NAME,
-           '--paths', HERE,
+           '--paths', SRC,
            '--exclude-module', 'tkinter.test',
            '--exclude-module', 'matplotlib',
            '--exclude-module', 'scipy',
@@ -37,7 +39,7 @@ def main():
     icon = os.path.join(HERE, 'icon.ico')
     if os.path.isfile(icon):
         cmd += ['--icon', icon]
-    cmd.append(os.path.join(HERE, 'pw_studio.py'))
+    cmd.append(os.path.join(SRC, 'pw_studio.py'))
     print(' '.join(cmd))
     r = subprocess.call(cmd, cwd=HERE)
     if r:

@@ -75,8 +75,14 @@ WHICH FILE HOLDS WHAT
       ./JPN/Text/00225520.olang  <-  ./MLG/Text/00d9bfd4.olang
                                    + ./EXLANG/Text/0077040c.olang
 
-  MLG\Text  carries all six languages.  EXLANG\Text carries ONLY the Spanish
-  column (en/fr/ge/it/jp are the empty string in all three files); 0077040c has
+  MLG\Text  carries all six languages.  EXLANG\Text fills ONLY the sp column,
+  and what it puts there is BRAZILIAN PORTUGUESE - MLG's own sp column holds the
+  real Spanish.  Measured on 400 sampled strings of 00c7f1dc: 262 Portuguese
+  markers against 100 Spanish, and lines like "nao eramos inimigos desde o
+  inicio?" settle it.  So EXLANG is how the Master Collection adds a language
+  the PSP original never shipped: an overlay that occupies an existing slot -
+  which is exactly the route a Ukrainian build could take.
+  en/fr/ge/it/jp are the empty string in all three files; 0077040c has
   a table byte-identical to 00d9bfd4's, and 00c7f1dc + 00c7f1dd are disjoint and
   between them cover 100% of 009c9ea4 and 96% of every MLG key.
 
@@ -292,6 +298,9 @@ class OlangFile:
         self.refs: list[Ref] = []
         self.pool: list[str] = []   # distinct strings, in body order
         self.name = None            # file name, needed to re-encrypt
+        self.length = 0             # the file's OWN byte length, so an
+                                    # olang lifted out of a container can
+                                    # be trimmed off its padding
 
     # ---------------------------------------------------------------- read
 
@@ -334,9 +343,17 @@ class OlangFile:
         for lang, off, style in raw_refs:
             f.refs.append(Ref(lang, index_of[off], style))
 
-        # the body must be exactly those strings, NUL-terminated, 2-byte aligned
-        if body != _build_body(f.pool)[0]:
+        # The body must be exactly those strings, NUL-terminated, 2-byte
+        # aligned - but it may be FOLLOWED by slack.  An olang lifted out of a
+        # container (a SLOT element, a STAGEDAT entity) arrives padded to the
+        # container's alignment, so the file's own length has to come from its
+        # header plus its pool, never from however many bytes the caller
+        # handed us.  Comparing against `data[body_off:]` instead rejects
+        # 3 758 of the 4 458 olang files in SLOT.DAT, all of them valid.
+        canon = _build_body(f.pool)[0]
+        if body[:len(canon)] != canon:
             raise ValueError('body is not a tight 2-byte-aligned string pool')
+        f.length = body_off + len(canon)
         return f
 
     # --------------------------------------------------------------- write
@@ -383,12 +400,56 @@ class OlangFile:
             for i in range(g.entity_index, g.entity_index + g.entity_count):
                 gof[i] = g
         for ei, e in enumerate(self.entities):
+            # The shipped MLG/EXLANG files group references by language and
+            # then by slot, so RefCount is 6*SlotCount.  The olang files inside
+            # SLOT.DAT do NOT: every entity there holds exactly ONE reference,
+            # which makes SlotCount 1//6 == 0 and made this loop yield nothing
+            # at all for 4 458 files.  Walk the references directly and take
+            # the language from the reference itself, which is authoritative in
+            # both layouts; for the 6-language files this enumerates exactly
+            # the same j in the same order as before.
             slots = e.slots
-            for li, lang in enumerate(LANG_ORDER):
-                for sl in range(slots):
-                    j = e.ref_index + li * slots + sl
-                    r = self.refs[j]
-                    yield gof.get(ei), e, sl, LANG_NAME.get(r.lang, '?%X' % r.lang), j, self.pool[r.text]
+            for k in range(e.ref_count):
+                j = e.ref_index + k
+                if j >= len(self.refs):
+                    break
+                r = self.refs[j]
+                sl = (k % slots) if slots else k
+                yield gof.get(ei), e, sl, LANG_NAME.get(r.lang, '?%X' % r.lang), j, self.pool[r.text]
+
+    def set_ref(self, ref, text: str) -> None:
+        """Point one reference at `text`, reusing a pool entry if it exists.
+
+        Never assign into `pool[i]` directly: a pool entry is shared by every
+        reference that happened to carry the same string, so editing in place
+        silently rewrites other languages and other entities too.
+        """
+        try:
+            ref.text = self.pool.index(text)
+        except ValueError:
+            self.pool.append(text)
+            ref.text = len(self.pool) - 1
+
+    def compact_pool(self) -> int:
+        """Drop pool entries nothing references any more; -> how many went.
+
+        Retargeting a reference leaves its old string orphaned, and `build()`
+        writes the whole pool - so the body would carry bytes that no offset
+        points at.  Re-parsing rebuilds the pool from referenced offsets only
+        and the tight-pool check then fails, which is exactly how five edited
+        files came back unreadable.  Relative order is preserved, so compacting
+        an unedited file is a no-op and its round trip stays byte-exact.
+        """
+        used = {r.text for r in self.refs}
+        keep = [i for i in range(len(self.pool)) if i in used]
+        if len(keep) == len(self.pool):
+            return 0
+        remap = {old: new for new, old in enumerate(keep)}
+        dropped = len(self.pool) - len(keep)
+        self.pool = [self.pool[i] for i in keep]
+        for r in self.refs:
+            r.text = remap[r.text]
+        return dropped
 
     def pool_langs(self):
         """pool index -> sorted list of language codes that reference it."""
@@ -508,7 +569,8 @@ HEAD = (
     "# In the ORIGINAL, '|' is a real line break and '^' a carriage return.\n"
     '# Only entries whose language list contains "en" need translating; the rest are the\n'
     '# fr/ge/it/jp/sp columns. "en+jp" means Japanese falls back to the English text here.\n'
-    '# EXLANG/* is a Spanish-only overlay of MLG and contains no English at all.\n\n')
+    '# EXLANG/* is an overlay that adds BRAZILIAN PORTUGUESE by filling the sp slot;\n'
+    '# its en/fr/ge/it/jp columns each point at a single empty entry.\n\n')
 
 
 def cmd_export():

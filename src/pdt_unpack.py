@@ -43,6 +43,46 @@ MAGIC_EXT = [
 ]
 
 
+# --------------------------------------------------------------------------
+# Real file names.
+#
+# Entities are laid out in GROUPS.  Every group opens with a `.nocache`
+# manifest - which is itself the group's `cache.dar` - listing the group's
+# members.  Two things about that list cost a day to see:
+#
+#   * the entities are NOT in the manifest's listing order.  They are sorted
+#     by a fixed EXTENSION rank (below).  Reading the list top to bottom
+#     silently mis-names every file from `.geom` onwards - `.zon` payloads get
+#     called `.gcx`, `.nav` payloads get called `.zon`, and so on, while the
+#     first and last entries still look right, which is what makes it seem
+#     like "part of the files work".
+#   * lines beginning with a dot are directives, not names - except `.vram`,
+#     which declares TWO further members:  `.vram <stem>.vrd <stem>.vram`.
+#     Skipping it leaves those groups two entities short.
+#
+# Verified on STAGEDAT: 557/557 entities named, and of the 240 whose payload
+# magic identifies the type on its own (.nocache/oEbN/NAVX/ZONX), 240 agree.
+EXT_RANK = {'dar': 0, 'qar': 1, 'geom': 2, 'vrd': 3, 'vram': 4,
+            'gcx': 5, 'nav': 6, 'zon': 7, 'rlc': 8}
+
+
+def manifest_names(payload: bytes) -> list:
+    """Ordered member names for the group a `.nocache` manifest opens."""
+    names = []
+    for line in payload.decode('ascii', 'ignore').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith('.'):
+            part = line.split()
+            if part[0] == '.vram':
+                names.extend(part[1:3])          # <stem>.vrd <stem>.vram
+            continue
+        names.append(line)
+    return sorted(names, key=lambda f: (
+        EXT_RANK.get(os.path.splitext(f)[1].lstrip('.').lower(), 99), f))
+
+
 def guess_ext(d: bytes) -> str:
     for sig, ext in MAGIC_EXT:
         if d.startswith(sig):
@@ -85,7 +125,8 @@ def unpack(path: str, out_root: str = OUT_ROOT, deep: bool = True) -> str:
           % (fn, stem, hdr['count'], size / 1e6, type(hdr['state']).__name__),
           flush=True)
 
-    ok = bad = qars = tex = 0
+    ok = bad = qars = tex = named = 0
+    pending, taken = [], 0
     rows = []
     with open(path, 'rb') as f:
         for i, e in enumerate(ents):
@@ -107,14 +148,25 @@ def unpack(path: str, out_root: str = OUT_ROOT, deep: bool = True) -> str:
                     bad += 1
                     rows.append((i, e['hash'], e['pos'], e['size'], 0, 0, 'FAILED'))
                     continue
-            ext = guess_ext(data)
-            name = '%04d_%08X.%s' % (i, e['hash'], ext)
+            if data[:8] == b'.nocache':        # a manifest opens a new group
+                pending, taken = manifest_names(data), 0
+
+            real = pending[taken] if taken < len(pending) else None
+            if real:
+                taken += 1
+                stem = '%04d_%s' % (i, os.path.splitext(real)[0])
+                ext = os.path.splitext(real)[1].lstrip('.') or guess_ext(data)
+                named += 1
+            else:
+                stem = '%04d_%08X' % (i, e['hash'])
+                ext = guess_ext(data)
+            name = '%s.%s' % (stem, ext)
             open(os.path.join(out, name), 'wb').write(data)
             ok += 1
             rows.append((i, e['hash'], e['pos'], e['size'], declared, len(data),
                          name if declared == len(data) else name + '  LEN-MISMATCH'))
             if deep:
-                n_q, n_t = _dig(data, out, '%04d_%08X' % (i, e['hash']))
+                n_q, n_t = _dig(data, out, stem)
                 qars += n_q
                 tex += n_t
             if ok % 50 == 0:
@@ -125,7 +177,8 @@ def unpack(path: str, out_root: str = OUT_ROOT, deep: bool = True) -> str:
         for r in rows:
             fh.write('%d\t%08X\t%d\t%d\t%d\t%d\t%s\n' % r)
 
-    print('   inflated %d, failed %d' % (ok, bad), flush=True)
+    print('   inflated %d, failed %d, named from manifests %d'
+          % (ok, bad, named), flush=True)
     if deep:
         print('   QAR sub-archives %d, textures %d' % (qars, tex), flush=True)
     print('   -> %s' % out, flush=True)

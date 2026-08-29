@@ -51,6 +51,51 @@ Spanish. The **English entries only** checkbox is on by default; the filter is
 exact, not guesswork, because every string reference stores its language
 explicitly (see [docs/FORMATS.md §5](docs/FORMATS.md)).
 
+### Story text
+
+The shipped `.olang` files are only the peripheral text — options screens,
+lobby, online errors. **The story itself is somewhere else entirely.**
+
+It lives in `SLOT.DAT` (`MLG/disc0_rel/002aba34.DAT` plus its `.KEY`), as
+**4 458 `.olang` files inside 2 137 compressed blocks — 145 groups, 52 396
+distinct strings, about 10 000 English lines**, subtitles included.
+
+Extract it to one editable `.txt`, translate, and put it back. Only blocks
+whose text actually changed are rewritten, and the `.KEY` is copied byte for
+byte so every block identity stays stock.
+
+### Fonts
+
+The fonts are textures, and there is not one of them — there are **hundreds**,
+spread across four different containers:
+
+| where | sheets |
+|---|---|
+| `Text/*.txp`, `loading/*.txp` | ~159 glyph sheets over 8 packages |
+| `FONT/*.xpr` | 2 XPR2 faces — the subtitles |
+| `002aba34.DAT` (SLOT) | 215 more sheets inside `.slot` elements |
+| `009645fa.PDT` (STAGEDAT) | `db_font.txp`, `fontprint.txp` |
+
+**Scan every font** writes a catalogue and a readable PNG per sheet. **Type
+Cyrillic into the fonts** renders an alphabet and writes it into every sheet
+it can reach, in every package at once.
+
+You pick a **separate typeface for the menu face and for the subtitle face**,
+because they are genuinely different designs.
+
+Two things make this less simple than it sounds, and the tool handles both:
+
+- The caps UI face is **duplicated byte-for-byte across several packages** —
+  ten copies of one sheet alone. Patching one and launching the game is the
+  classic way to see no change at all, because the game loads whichever
+  package the current language selects.
+- Of the 160 sheets on that grid, only **35 have their spare band actually
+  free**. The rest already store their own glyphs there, and their free cells
+  do not line up with each other, so one shared byte mapping cannot reach
+  them. Those are reported and skipped rather than overwritten.
+
+---
+
 ### Textures
 
 Unpacks the `.txp` texture packages, the `FONT/*.xpr` glyph sheets and the
@@ -87,6 +132,15 @@ src/
     pwfont.py         the FONT/*.xpr glyph sheets: atlas, character map, glyph records
     pwfont_unpack.py  dumps a font to atlas, glyph PNGs, charmap and coverage
     pwtex.py          DDS mip arithmetic, BC1/BC3 decoding, glyph-grid detection
+    txp_pack.py       puts edited .dds back into a .txp package
+    pdt_pack.py       rebuilds a .PDT — byte-exact when nothing changed
+    slotdat.py        the SLOT container: KEY records, blocks, splice
+    slotitem.py       the .slot element directory inside a block
+    slottext.py       story text out of SLOT.DAT and back in
+    pwbc.py           BC1/BC3 encoding, and per-block patching
+    pwfontatlas.py    the UI font grid: cells, TTF rendering, installation
+    pwfonts.py        finds every font in the game; installs per role
+    pwxpr.py          writing glyphs into an XPR2 subtitle face
 ```
 
 Every module also runs standalone from the command line — `python src/olang.py
@@ -118,26 +172,66 @@ each inflating to exactly its declared size.
 **`.olang`.** A six-language string pool addressed by those 24-bit hashes.
 Round trip is byte-exact on all 17 shipped files.
 
+**`SLOT.DAT`.** Three layers again. The outer cipher **restarts at every
+block**, exactly as it restarts per entity in a `.PDT`; layer two is an affine
+word stream seeded from the `.KEY` header; layer three is zlib behind a
+16-byte block header. The `.KEY` record is 20 bytes, and the field that
+misleads is `pageCount` — the block's real footprint is `endPage - startPage`.
+By that measure the container tiles the whole file with zero holes, so the
+~55 MB that looks like free space is padding *inside* other blocks. The record
+hash is a block **identity**, not a checksum: recomputing it loses models.
+
 **Fonts.** The game has **three** separate font systems: `FONT/*.xpr` for
 subtitles (Xbox 360 XPR2 bundles with a Unicode-indexed character map),
 `db_font`/`fontprint` inside `STAGEDAT.PDT`, and DDS atlases in the `.txp`
 packages.
 
+The UI atlas turned out to be a plain byte grid after all — `cell = byte -
+0x20`, 28×48 cells — with one twist that hides it: **the first cell of each
+row sits alone at the right-hand edge of the sheet**, and the other fifteen
+run from the left. That is why the sheet appears to start at `Q` while `P`
+floats far to the right. The reading was then confirmed against strings the
+game itself ships: this face has no lowercase, so accented letters are stored
+in the lowercase byte range, and `hQUIPE`, `CONFIGURACIpN` and `DRvCKEN` all
+land exactly where the formula puts them.
+
+The `.xpr` subtitle faces are different in a useful way: their character map is
+indexed by **real Unicode**, with tens of thousands of empty slots. Their atlas
+is plain linear 8-bit alpha, so it can be written directly.
+
 ---
 
 ## Status
 
-Working: the cipher both ways; `.olang` read/write with a byte-exact round
-trip; `.txp`, `.xpr` and `.PDT` unpacking.
+**Work in progress. None of this has been tested in the running game yet** —
+the formats are analysed and the round trips are proven on disk, but nothing
+here has been put in front of the renderer. Treat every output as a candidate,
+keep backups, and expect to iterate.
 
-Not done yet:
+What is proven, on the real game files:
 
-- **no Cyrillic in the fonts.** Not one glyph, in any of the three systems, so
-  Ukrainian and other Cyrillic-script text renders as empty boxes until glyphs
-  are added. There is free atlas space and 64 917 empty character-map slots, so
-  this is data work rather than an engine patch — it is simply not written yet.
-- no font editor in the GUI
-- the glyph rectangle table for the in-container UI fonts is not fully mapped
+| | |
+|---|---|
+| the cipher, both directions | byte-exact on every shipped asset |
+| `.olang` round trip | 17 / 17 shipped files byte-identical |
+| `SLOT.DAT` | 2 137 / 2 137 blocks decode; `.slot` rebuild byte-identical 2 137 / 2 137; 4 458 / 4 458 `.olang` inside them rebuild byte-identical |
+| `.PDT` rebuild | an untouched repack of the 511 MB `STAGEDAT` is **byte-identical** to the original |
+| `.txp` round trip | opening and saving a package unchanged is byte-identical |
+| BC3 encoding | re-encoding a real block reproduces it exactly |
+| font installation | rows outside the target band stay bit-identical; 0.076% of the package changes |
+
+Known limits:
+
+- **Not tested in game.** Nothing above says the engine likes the result.
+- The text still has to be stored with the byte values the atlas cells answer
+  to. The tool can render the alphabet and knows the mapping, but wiring that
+  substitution into the text-packing path is not finished.
+- 125 of the 160 sheets on the UI grid cannot take the shared mapping (see
+  **Fonts** above); they are skipped, not overwritten.
+- Two `SLOT.DAT` blocks overflow their footprint when recompressed after a
+  font edit, and are reported and skipped.
+- The glyph rectangle table for `db_font` / `fontprint` inside `STAGEDAT.PDT`
+  is still not mapped, so those sheets are dump-only.
 
 ---
 
@@ -205,6 +299,49 @@ AI Weapon Voices
 фільтр цей точний, а не на око: кожне посилання на рядок зберігає свою мову
 явно (див. [docs/FORMATS.md §5](docs/FORMATS.md)).
 
+### Сюжетний текст
+
+Комплектні `.olang` — це лише периферійний текст: екрани опцій, лобі, помилки
+мережі. **Сам сюжет лежить зовсім в іншому місці.**
+
+Він у `SLOT.DAT` (`MLG/disc0_rel/002aba34.DAT` разом із `.KEY`): **4 458
+файлів `.olang` усередині 2 137 стиснених блоків — 145 груп, 52 396 унікальних
+рядків, близько 10 000 англійських**, разом із субтитрами.
+
+Витягується в один `.txt`, перекладається і повертається назад. Перезаписуються
+лише ті блоки, де текст справді змінився, а `.KEY` копіюється байт у байт, тож
+ідентифікатори блоків лишаються стоковими.
+
+### Шрифти
+
+Шрифти — це текстури, і їх не один, а **сотні**, у чотирьох різних контейнерах:
+
+| де | аркушів |
+|---|---|
+| `Text/*.txp`, `loading/*.txp` | ~159 у 8 пакетах |
+| `FONT/*.xpr` | 2 гарнітури XPR2 — субтитри |
+| `002aba34.DAT` (SLOT) | ще 215 усередині елементів `.slot` |
+| `009645fa.PDT` (STAGEDAT) | `db_font.txp`, `fontprint.txp` |
+
+**Знайти всі шрифти** складає каталог і PNG на кожен аркуш. **Втайпити
+кирилицю** малює абетку й вписує її в усі аркуші, до яких може дотягнутися,
+одразу в усіх пакетах.
+
+Гарнітура обирається **окремо для меню й окремо для субтитрів**, бо це справді
+різні шрифти.
+
+Дві речі роблять це складнішим, ніж звучить, і програма враховує обидві:
+
+- Капсовий шрифт інтерфейсу **побайтово продубльований у кількох пакетах** —
+  лише одного аркуша є десять копій. Пропатчити один і запустити гру — це
+  класичний спосіб не побачити змін, бо гра підвантажує пакет під поточну мову.
+- Зі 160 аркушів на цій сітці лише **35 мають справді вільну смугу**. Решта вже
+  зберігає там власні гліфи, і вільні комірки в них не збігаються між собою,
+  тож єдина спільна байтова мапа до них не дотягується. Такі аркуші програма
+  показує у звіті й пропускає, а не перезаписує.
+
+---
+
 ### Текстури
 
 Розпаковує пакети `.txp`, шрифтові аркуші `FONT/*.xpr` і контейнер
@@ -240,6 +377,15 @@ src/
     pwfont.py         шрифтові аркуші FONT/*.xpr: атлас, таблиця символів, записи гліфів
     pwfont_unpack.py  вивантажує шрифт в атлас, PNG гліфів, таблицю символів і покриття
     pwtex.py          арифметика мипів DDS, декодування BC1/BC3, пошук сітки гліфів
+    txp_pack.py       повертає змінені .dds у пакет .txp
+    pdt_pack.py       перезбирає .PDT — побайтово точно, якщо нічого не змінювалось
+    slotdat.py        контейнер SLOT: записи KEY, блоки, сплайс
+    slotitem.py       каталог елементів .slot усередині блока
+    slottext.py       сюжетний текст із SLOT.DAT і назад
+    pwbc.py           кодування BC1/BC3 і поблокове патчення
+    pwfontatlas.py    сітка шрифту інтерфейсу: комірки, рендер із TTF, встановлення
+    pwfonts.py        знаходить усі шрифти гри; встановлює за ролями
+    pwxpr.py          запис гліфів у гарнітуру субтитрів XPR2
 ```
 
 Кожен модуль працює і окремо з командного рядка — `python src/olang.py export`,
@@ -271,26 +417,66 @@ src/
 **`.olang`.** Пул рядків на шість мов, адресований тими самими 24-бітними
 хешами. Перезбирання побайтово точне на всіх 17 файлах.
 
+**`SLOT.DAT`.** Знову три шари. Зовнішній шифр **перезапускається на кожному
+блоці**, так само як на кожному записі в `.PDT`; другий шар — афінний
+пословний потік із засівом із заголовка `.KEY`; третій — zlib за 16-байтовим
+заголовком блока. Запис `.KEY` має 20 байтів, і поле, яке вводить в оману, —
+`pageCount`: справжній футпринт блока це `endPage - startPage`. За цією мірою
+контейнер вкриває весь файл без жодної дірки, тож ті ~55 МБ, що виглядають як
+вільне місце, — це доповнення *всередині* інших блоків. Хеш у записі — це
+**ідентифікатор** блока, а не контрольна сума: перерахувати його означає
+втратити моделі.
+
 **Шрифти.** У грі **три** окремі шрифтові системи: `FONT/*.xpr` для субтитрів
 (пакунки Xbox 360 XPR2 з таблицею символів за Unicode), `db_font`/`fontprint`
 усередині `STAGEDAT.PDT` і DDS-атласи в пакетах `.txp`.
+
+Атлас інтерфейсу виявився звичайною байтовою сіткою — `комірка = байт - 0x20`,
+комірки 28×48 — з однією особливістю, яка це ховає: **перша комірка кожного
+рядка стоїть окремо біля правого краю аркуша**, а решта п'ятнадцять ідуть
+зліва. Саме тому здається, що рядок починається з `Q`, тоді як `P` висить
+далеко справа. Прочитання підтверджено рядками, які возить сама гра: ця
+гарнітура не має малих літер, тож акцентовані символи зберігаються в діапазоні
+малих, і `hQUIPE`, `CONFIGURACIpN` та `DRvCKEN` лягають рівно туди, куди веде
+формула.
+
+Гарнітури субтитрів `.xpr` відрізняються корисним чином: їхня таблиця символів
+індексується **справжнім Unicode** і має десятки тисяч порожніх місць, а атлас
+є простим лінійним 8-бітним альфа-масивом, тож у нього можна писати напряму.
 
 ---
 
 ## Стан робіт
 
-Працює: шифр в обидва боки; читання й запис `.olang` із побайтово точним
-перезбиранням; розпакування `.txp`, `.xpr` і `.PDT`.
+**Робота триває. Нічого з цього ще не перевірено в запущеній грі** — формати
+розібрано, зворотні перетворення доведено на диску, але жоден результат ще не
+показували рушієві. Ставтеся до кожного файлу як до кандидата, робіть резервні
+копії й будьте готові до ітерацій.
 
-Ще не зроблено:
+Що доведено на справжніх файлах гри:
 
-- **у шрифтах немає кирилиці.** Жодної літери, в жодній із трьох систем, тож
-  український та будь-який інший кириличний текст показуватиметься порожніми
-  квадратиками, доки гліфи не додано. Вільне місце в атласах і 64 917 порожніх
-  комірок у таблиці символів є, тож це робота з даними, а не патч рушія — її
-  просто ще не написано.
-- редактора шрифтів в інтерфейсі немає
-- таблиця прямокутників гліфів для UI-шрифтів усередині контейнерів розібрана не повністю
+| | |
+|---|---|
+| шифр в обидва боки | побайтово на кожному ресурсі гри |
+| `.olang` туди-назад | 17 із 17 файлів побайтово тотожні |
+| `SLOT.DAT` | 2 137 із 2 137 блоків читаються; перезбірка `.slot` побайтова 2 137/2 137; 4 458 із 4 458 `.olang` усередині — теж побайтово |
+| перезбірка `.PDT` | перепаковка 511 МБ `STAGEDAT` без змін **побайтово тотожна** оригіналу |
+| `.txp` туди-назад | відкрити й зберегти пакет без змін — побайтово тотожно |
+| кодування BC3 | перекодування реального блока відтворює його точно |
+| встановлення шрифту | рядки поза цільовою смугою лишаються біт-у-біт; змінюється 0,076% пакета |
+
+Відомі обмеження:
+
+- **Не перевірено в грі.** Жоден із пунктів вище не каже, що рушій прийме результат.
+- Текст усе ще треба зберігати тими байтами, на які відгукуються комірки атласа.
+  Програма вміє намалювати абетку й знає мапу, але під'єднання цієї підміни до
+  шляху пакування тексту ще не завершене.
+- 125 зі 160 аркушів сітки інтерфейсу не приймають спільну мапу (див. **Шрифти**);
+  вони пропускаються, а не перезаписуються.
+- Два блоки `SLOT.DAT` не влазять у свій футпринт після перестискання зі змінами
+  шрифту — вони показуються у звіті й пропускаються.
+- Таблиця прямокутників гліфів для `db_font` / `fontprint` усередині
+  `STAGEDAT.PDT` досі не розібрана, тож ті аркуші лише вивантажуються.
 
 ---
 

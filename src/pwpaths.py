@@ -31,6 +31,23 @@ def default_output() -> str:
     return os.path.join(app_dir(), 'output')
 
 
+def resource(name: str) -> str | None:
+    """A file shipped alongside the program - the window icon, for instance.
+
+    PyInstaller unpacks bundled data into a temporary folder and points
+    `sys._MEIPASS` at it, so a frozen build must look there first; running from
+    source it sits next to the sources, or one level up in the repo root.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    for base in (getattr(sys, '_MEIPASS', None), app_dir(), here,
+                 os.path.dirname(here)):
+        if base:
+            p = os.path.join(base, name)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
 def _steam_roots():
     seen, out = set(), []
 

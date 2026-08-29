@@ -324,6 +324,84 @@ The JP atlas has 3 484 empty rows (about 5 300 glyph slots) and the Latin one
 ---
 ---
 
+## 7. `SLOT.DAT` - where the story text actually is
+
+`MLG\disc0_rel\002aba34.DAT` + `002aba34.KEY` is the PSP `SLOT.DAT`/`SLOT.KEY`
+pair. It holds **the half of the script the shipped `.olang` files do not**:
+4 458 olang files across 2 137 compressed blocks, 145 groups, 52 396 distinct
+strings, ~10 000 English lines - every subtitle included. The line
+`Hey, Boss, wanna go a round?` is in here and nowhere else in the install.
+
+Three layers, each with a trap:
+
+1. **Master Collection MT19937** (`pwcrypt`), keyed by the name the *engine*
+   knows - `002aba34.DAT` / `002aba34.KEY`, never the local path. The KEY is one
+   pass over the whole file. The DAT's stream **restarts at every block**,
+   exactly as it restarts per entity in a `.PDT`. Decrypting the DAT as one
+   continuous 500 MB stream gives a perfect first block and garbage after it.
+2. **An affine word cipher**: `word ^= acc; acc = acc*0x02E90EDD + low`, seeded
+   from the KEY's 12-byte header. It restarts per block, so one keystream serves
+   all 2 137. This is the same recurrence MGS4 uses for its stage pages - the
+   constant and the `0x6576` salt twist are shared between the two games.
+3. **zlib**, behind `{u32 0x00100004, u32 0, u32 csize, u32 usize}`.
+
+### The KEY record, and the field that misleads
+
+20 bytes: `rawStart`, `rawEnd`, `hash`, `tag`, `pageCount`, with
+`rawStart = (tag << 20) | startPage` and `rawEnd = (pageCount << 20) | endPage`.
+
+`pageCount` is **not** the footprint. `endPage - startPage` is. Measured on the
+stock MLG container, `startPage..endPage` tiles the whole file - 132 947 pages,
+**zero holes, zero overlaps**, ending exactly at the last page - while
+`startPage..startPage+pageCount` appears to leave 13 447 pages (~55 MB) spare.
+Those pages are not free space; they are the zero padding **inside each block's
+own allocation**. Reading them as a free list and relocating other blocks into
+them writes one block inside another's span and stops the records tiling, which
+matters because the game binary-searches them by page.
+
+So the in-place budget is `endPage - startPage`, which is *more* room than
+`pageCount` for 389 of the 2 137 blocks - 55 MB of real headroom - and there is
+no free list at all. A block that outgrows its footprint has nowhere safe to go.
+
+### The hash is an identity, not a checksum
+
+Measured, not assumed: over 401 stock blocks the record hash matches CRC32 of the
+inflated data **0 times** and CRC32 of the zlib bytes **0 times**. The game
+resolves resources by it. Never recompute it - a stale hash with fresh bytes
+works; a "corrected" hash loses models and textures.
+
+### The `.slot` element container
+
+Each block inflates to a flat directory of typed elements:
+
+```
+0x00  u32 count        entries + 3        0x08  u64 0x7F000002
+0x04  u32 0                               0x10  u64 data_size
+0x18  count x {u64 key, u64 offset}       then 0x7F000000, data_size, 0
+      data_base = ((count << 4) + 0x1007) & ~0xFFF
+      elements back to back, each padded to a multiple of 16
+```
+
+`key` is `(ext_byte << 24) | strcode24(name)`; the name itself is not stored.
+The extension byte table has collisions - `mdp`, `mdc`, `mdl`, `mdb` all hash to
+`0x13` - so the byte cannot tell models apart, and the last definition wins.
+
+The slack between elements is **not always zero**: the engine writes into a reused
+buffer and leaves whatever was there. Elements are therefore kept as their full
+padded region, which is what makes an untouched rebuild byte-identical
+(verified 2 137 / 2 137).
+
+### Editing
+
+`slottext.py` exports the same `### N - KEY - ORIGINAL` blocks as everything
+else, and matches translations back **by original text**, not by key: the same
+English line occurs in many scenes, and keying would translate only the first.
+Pool entries are shared between languages, so a reference is re-pointed at a new
+pool entry rather than edited in place - and the pool is then compacted, because
+`build()` writes the whole pool and an orphaned string leaves bytes no offset
+points at, which makes the file unreadable on the next parse.
+
+
 # Формати файлів Peace Walker
 
 Усе тут відновлено з виконуваного файлу самої гри та з її архівів. Адреси
@@ -516,3 +594,68 @@ ASCII** — `"hQUIPE"` показується як `"EQUIPE"` — бо в том
 усім кириличним блоком. У японському атласі вільні 3 484 рядки (близько 5 300
 комірок під гліфи), у латинському — 276. Тобто це робота з даними. Її просто
 ще не написано.
+
+
+## 7. `SLOT.DAT` - де насправді лежить сюжетний текст
+
+`MLG\disc0_rel\002aba34.DAT` + `002aba34.KEY` - це пара PSP `SLOT.DAT`/`SLOT.KEY`.
+Саме тут **та половина сценарію, якої немає у комплектних `.olang`**: 4 458
+olang-файлів у 2 137 стиснених блоках, 145 груп, 52 396 унікальних рядків,
+близько 10 000 англійських - усі субтитри включно. Рядок
+`Hey, Boss, wanna go a round?` є тут і більше ніде у грі.
+
+Три шари, у кожному пастка:
+
+1. **MT19937 Master Collection** (`pwcrypt`), ключ - ім`я, яке знає *рушій*:
+   `002aba34.DAT` / `002aba34.KEY`, а не локальний шлях. KEY розшифровується
+   одним проходом. Потік DAT **перезапускається на кожному блоці**, так само як
+   на кожній сутності у `.PDT`. Розшифрувати DAT одним суцільним потоком на
+   500 МБ - це отримати ідеальний перший блок і сміття далі.
+2. **Афінний пословний шифр**: `word ^= acc; acc = acc*0x02E90EDD + low`, стан з
+   12-байтового заголовка KEY, перезапуск на кожному блоці. Та сама рекурента,
+   що й у сторінках stage у MGS 4 - константа й твіст `0x6576` спільні для обох.
+3. **zlib** за заголовком `{u32 0x00100004, u32 0, u32 csize, u32 usize}`.
+
+### Запис KEY і поле, яке вводить в оману
+
+20 байтів: `rawStart`, `rawEnd`, `hash`, `tag`, `pageCount`.
+
+`pageCount` - **не** футпринт блоку. Футпринт - це `endPage - startPage`. Виміряно
+на стоковому MLG: `startPage..endPage` вкриває весь файл - 132 947 сторінок,
+**нуль дірок, нуль перетинів**, рівно до останньої сторінки. А
+`startPage..startPage+pageCount` ніби лишає 13 447 вільних сторінок (~55 МБ).
+Вони **не вільні** - це нульове доповнення **всередині власного блоку**. Вважати
+їх вільним списком і переселяти туди інші блоки означає записати один блок
+усередину чужого діапазону; записи перестають вкривати файл, а гра шукає їх
+двійковим пошуком за сторінкою.
+
+Отже, бюджет для запису на місці - `endPage - startPage`, і для 389 із 2 137
+блоків це **більше** місця, ніж `pageCount`: 55 МБ реального запасу. Вільного
+списку не існує взагалі.
+
+### Хеш - це ідентифікатор, а не контрольна сума
+
+Виміряно, а не припущено: на 401 стоковому блоці хеш запису збігається з
+CRC32 розпакованих даних **0 разів** і з CRC32 zlib-байтів **0 разів**. Гра за
+ним знаходить ресурси. **Ніколи не перераховувати** - старий хеш зі свіжими
+байтами працює, «виправлений» хеш втрачає моделі й текстури.
+
+### Контейнер елементів `.slot`
+
+Кожен блок розпаковується у плаский каталог типізованих елементів; `key` - це
+`(байт_розширення << 24) | strcode24(назва)`, сама назва не зберігається. У
+таблиці розширень є колізії - `mdp`, `mdc`, `mdl`, `mdb` дають `0x13`.
+
+Проміжки між елементами **не завжди нульові**: рушій пише у повторно
+використаний буфер. Тому елемент зберігається разом із доповненням - саме це
+робить перезбірку недоторканого блоку побайтово тотожною (перевірено 2137/2137).
+
+### Редагування
+
+`slottext.py` віддає ті самі блоки `### N - KEY - ORIGINAL`, а переклад
+підставляє **за оригінальним текстом**, а не за ключем: той самий англійський
+рядок трапляється у багатьох сценах, і прив`язка до ключа переклала б лише
+перший. Записи пулу спільні для мов, тому посилання перенаправляється на новий
+запис, а не редагується на місці; після цього пул ущільнюється - інакше
+осиротілий рядок лишає у тілі байти, на які ніщо не вказує, і файл більше не
+читається.

@@ -18,9 +18,12 @@ SRC = os.path.join(HERE, 'src')
 NAME = 'PeaceWalkerLocalizationTool'
 
 # every module the GUI reaches only through a deferred `import` inside a job
-HIDDEN = ['olang', 'pdt', 'pdt_unpack', 'pwcrypt', 'pwfont', 'pwfont_unpack',
-          'pwpaths', 'pwtex', 'qar', 'txp_unpack', 'txp_pack',
-          'numpy', 'PIL', 'PIL.Image', 'lz4', 'lz4.block']
+HIDDEN = ['olang', 'pdt', 'pdt_pack', 'pdt_unpack', 'pwcrypt', 'pwfont',
+          'pwfont_unpack', 'pwpaths', 'pwtex', 'qar', 'txp_unpack', 'txp_pack',
+          'slotdat', 'slotitem', 'slottext',
+          'pwbc', 'pwfontatlas', 'pwfonts', 'pwxpr',
+          'numpy', 'PIL', 'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageFont',
+          'lz4', 'lz4.block']
 
 
 def main():

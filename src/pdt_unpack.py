@@ -13,6 +13,7 @@ See pdt.py for the container format and the three-layer cipher.
 from __future__ import annotations
 
 import os
+import re
 import struct
 import sys
 import zlib
@@ -23,6 +24,7 @@ sys.path.insert(0, HERE)
 import pdt
 import pwpaths
 import pwcrypt
+import qar
 
 GAME = pwpaths.find_game() or ''
 OUT_ROOT = os.path.join(pwpaths.default_output(), 'PDT_UNPACKED')
@@ -53,7 +55,7 @@ def guess_ext(d: bytes) -> str:
     return 'bin'
 
 
-def unpack(path: str, out_root: str = OUT_ROOT) -> str:
+def unpack(path: str, out_root: str = OUT_ROOT, deep: bool = True) -> str:
     fn = os.path.basename(path)
     size = os.path.getsize(path)
     with open(path, 'rb') as f:
@@ -83,7 +85,7 @@ def unpack(path: str, out_root: str = OUT_ROOT) -> str:
           % (fn, stem, hdr['count'], size / 1e6, type(hdr['state']).__name__),
           flush=True)
 
-    ok = bad = 0
+    ok = bad = qars = tex = 0
     rows = []
     with open(path, 'rb') as f:
         for i, e in enumerate(ents):
@@ -111,6 +113,10 @@ def unpack(path: str, out_root: str = OUT_ROOT) -> str:
             ok += 1
             rows.append((i, e['hash'], e['pos'], e['size'], declared, len(data),
                          name if declared == len(data) else name + '  LEN-MISMATCH'))
+            if deep:
+                n_q, n_t = _dig(data, out, '%04d_%08X' % (i, e['hash']))
+                qars += n_q
+                tex += n_t
             if ok % 50 == 0:
                 print('   ... %d/%d' % (ok, hdr['count']), flush=True)
 
@@ -119,8 +125,64 @@ def unpack(path: str, out_root: str = OUT_ROOT) -> str:
         for r in rows:
             fh.write('%d\t%08X\t%d\t%d\t%d\t%d\t%s\n' % r)
 
-    print('   inflated %d, failed %d  -> %s' % (ok, bad, out), flush=True)
+    print('   inflated %d, failed %d' % (ok, bad), flush=True)
+    if deep:
+        print('   QAR sub-archives %d, textures %d' % (qars, tex), flush=True)
+    print('   -> %s' % out, flush=True)
     return out
+
+
+def _dig(data: bytes, out: str, stem: str):
+    """Follow the chain that actually leads to the pictures.
+
+    An entity is not a texture. The DDS files sit three levels down:
+
+        .PDT entity  ->  QAR sub-archive  ->  .txp member  ->  DDS
+
+    Without this step the unpacker writes 557 opaque blobs and no images at
+    all, which is exactly what it used to do.
+    """
+    items = qar.parse(data)
+    if not items:
+        return 0, _rip_dds(data, out, stem)
+    d = os.path.join(out, stem + '_qar')
+    os.makedirs(d, exist_ok=True)
+    n_tex = 0
+    for it in items:
+        member = data[it['off']:it['off'] + it['size']]
+        open(os.path.join(d, it['name']), 'wb').write(member)
+        n_tex += _rip_dds(member, d, os.path.splitext(it['name'])[0])
+    return 1, n_tex
+
+
+def _rip_dds(blob: bytes, out: str, stem: str) -> int:
+    """Every embedded DDS, byte for byte as it sits in the container.
+
+    The textures carry a real DDS header, so scanning for the magic is exact -
+    no need to decode the .txp master table to find them.
+    """
+    n = 0
+    for m in re.finditer(b'DDS ', blob):
+        i = m.start()
+        if i + 128 > len(blob):
+            continue
+        h, w = struct.unpack_from('<2I', blob, i + 12)
+        fcc = blob[i + 84:i + 88]
+        if fcc not in (b'DXT1', b'DXT3', b'DXT5'):
+            continue
+        if not (0 < w <= 8192 and 0 < h <= 8192):
+            continue
+        blk = 8 if fcc == b'DXT1' else 16
+        size = max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * blk
+        if i + 128 + size > len(blob):
+            continue
+        d = os.path.join(out, stem + '_dds')
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, '%02d_%dx%d_%s.dds'
+                          % (n, w, h, fcc.decode())), 'wb').write(
+            blob[i:i + 128 + size])
+        n += 1
+    return n
 
 
 def main():

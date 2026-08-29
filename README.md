@@ -56,6 +56,11 @@ explicitly (see [docs/FORMATS.md §5](docs/FORMATS.md)).
 Unpacks the `.txp` texture packages, the `FONT/*.xpr` glyph sheets and the
 `STAGEDAT.PDT` container.
 
+`STAGEDAT.PDT` is followed all the way down. An entity is not a texture — the
+pictures sit three levels in (`.PDT` entity → QAR sub-archive → `.txp` member →
+DDS), so unpacking it yields **142 sub-archives and 9 743 textures**, not 557
+opaque blobs.
+
 Textures are written as **`.dds`, byte-for-byte as they sit in the game** —
 verified identical on all 84 textures of `008299c5.txp`. Alongside each sheet
 that looks like a font you also get a `__INK.png`: that is **not** game data,
@@ -204,6 +209,10 @@ AI Weapon Voices
 
 Розпаковує пакети `.txp`, шрифтові аркуші `FONT/*.xpr` і контейнер
 `STAGEDAT.PDT`.
+
+`STAGEDAT.PDT` розбирається до самого дна. Запис — це ще не текстура: картинки
+лежать на три рівні глибше (запис `.PDT` → підархів QAR → член `.txp` → DDS),
+тож на виході **142 підархіви і 9 743 текстури**, а не 557 незрозумілих блобів.
 
 Текстури зберігаються як **`.dds`, байт у байт такими, як вони лежать у грі** —
 перевірено на всіх 84 текстурах `008299c5.txp`. Поруч із кожним аркушем, схожим
